@@ -1,0 +1,2 @@
+# Auth integration
+Flutter client uses Supabase project URL and a publishable key supplied via --dart-define=SUPABASE_PUBLISHABLE_KEY=... . Never use a service role key. Email/password registration and login, session gate and logout implemented in source. Finance, tasks, habits and goals support insert/list with owner filter. Email confirmation redirect, password recovery, update/delete, account isolation tests, dependency lockfile and platform builds pending. Do not enter real personal data until verification. No compilation performed yet.
