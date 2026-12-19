@@ -55,6 +55,22 @@ class RecordsPage extends StatefulWidget {
 class _RecordsPageState extends State<RecordsPage>{
   final name=TextEditingController(), amount=TextEditingController();
   bool expense=true,busy=false;
+  Object? editingId;
+  String money(int cents) => 'R\$ '+(cents/100).toStringAsFixed(2).replaceAll('.', ',');
+  int total(String kind) => rows.where((r)=>r['kind']==kind).fold<int>(0,(sum,r)=>sum+(r['cents'] as num).toInt());
+  void edit(Map<String,dynamic> row){
+    setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance){amount.text=(row['cents']/100).toStringAsFixed(2);expense=row['kind']=='expense';}});
+  }
+  void resetForm(){editingId=null;name.clear();amount.clear();}
+  Future<void> remove(Map<String,dynamic> row) async {
+    if(busy)return;
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Excluir registro?'),content:const Text('Esta ação não pode ser desfeita.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Excluir'))]));
+    if(!mounted||confirmed!=true||busy)return;
+    setState(()=>busy=true);
+    try{await db.from(widget.table).delete().eq('id',row['id']).eq('user_id',db.auth.currentUser!.id);if(mounted){if(editingId==row['id'])resetForm();await load();}}
+    catch(_){if(mounted)setState(()=>error='Não foi possível excluir.');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
   String error='';
   List<Map<String,dynamic>> rows=[];
   SupabaseClient get db=>Supabase.instance.client;
@@ -77,16 +93,17 @@ class _RecordsPageState extends State<RecordsPage>{
         if(cents<=0)throw FormatException();
         data.addAll({'cents':cents,'kind':expense?'expense':'income'});
       }
-      if(widget.table=='goals'){final now=DateTime.now();data['start_date']=now.toIso8601String().split('T').first;data['end_date']=now.add(const Duration(days:83)).toIso8601String().split('T').first;}
-      await db.from(widget.table).insert(data);
-      if(mounted){name.clear();amount.clear();await load();}
+      if(widget.table=='goals'&&editingId==null){final now=DateTime.now();data['start_date']=now.toIso8601String().split('T').first;data['end_date']=now.add(const Duration(days:83)).toIso8601String().split('T').first;}
+      if(editingId==null){await db.from(widget.table).insert(data);}else{await db.from(widget.table).update(data).eq('id',editingId!).eq('user_id',db.auth.currentUser!.id);}
+      if(mounted){resetForm();await load();}
     }catch(_){if(mounted)setState(()=>error='Não foi possível salvar. Verifique os campos.');}
     finally{if(mounted)setState(()=>busy=false);}
   }
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.title)),body:ListView(padding:const EdgeInsets.all(16),children:[
+    if(finance)...[Text('Receitas: '+money(total('income'))),Text('Despesas: '+money(total('expense'))),Text('Saldo: '+money(total('income')-total('expense')),style:Theme.of(context).textTheme.headlineSmall)],
     TextField(controller:name,decoration:const InputDecoration(labelText:'Descrição')),
     if(finance)...[TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor em R\$')),SwitchListTile(title:Text(expense?'Despesa':'Receita'),value:expense,onChanged:(v)=>setState(()=>expense=v))],
-    FilledButton(onPressed:busy?null:add,child:const Text('Salvar')),Text(error),
-    for(final row in rows) ListTile(title:Text((row[finance?'description':'title']??'').toString()),subtitle:finance?Text(''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):null)
+    FilledButton(onPressed:busy?null:add,child:Text(editingId==null?'Salvar':'Atualizar')),if(editingId!=null)TextButton(onPressed:busy?null:()=>setState(resetForm),child:const Text('Cancelar edição')),Text(error),
+    for(final row in rows) ListTile(title:Text((row[finance?'description':'title']??'').toString()),subtitle:finance?Text(''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
   ]));
 }
