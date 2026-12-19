@@ -43,7 +43,7 @@ class _LoginPageState extends State<LoginPage> {
 class Dashboard extends StatelessWidget {
   const Dashboard({super.key});
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('LifeCore'),actions:[IconButton(onPressed:() async {await Supabase.instance.client.auth.signOut();},icon:const Icon(Icons.logout))]),body:ListView(children:[
-    for(final module in {'Finanças':'ledger_entries','Tarefas':'tasks','Hábitos':'habits','Metas':'goals'}.entries)
+    for(final module in {'Finanças':'ledger_entries','Dívidas':'debts','Tarefas':'tasks','Hábitos':'habits','Metas':'goals'}.entries)
       ListTile(title:Text(module.key),onTap:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>RecordsPage(title:module.key,table:module.value))))
   ]));
 }
@@ -56,12 +56,26 @@ class _RecordsPageState extends State<RecordsPage>{
   final name=TextEditingController(), amount=TextEditingController();
   bool expense=true,busy=false;
   Object? editingId;
+  final category=TextEditingController(text:'Outros');
+  bool get debt=>widget.table=='debts';
+  bool get habit=>widget.table=='habits';
+  List<Map<String,dynamic>> logs=[];
+  String get today=>DateTime.now().toIso8601String().split('T').first;
+  bool doneToday(Map<String,dynamic> row)=>logs.any((l)=>l['habit_id']==row['id']&&l['log_date']==today);
+  Future<void> toggleHabit(Map<String,dynamic> row) async {
+    if(busy)return;setState(()=>busy=true);
+    try{if(doneToday(row)){await db.from('habit_logs').delete().eq('habit_id',row['id']).eq('log_date',today).eq('user_id',db.auth.currentUser!.id);}else{await db.from('habit_logs').insert({'habit_id':row['id'],'log_date':today,'user_id':db.auth.currentUser!.id});}await load();}catch(_){if(mounted)setState(()=>error='Falha ao registrar hábito.');}finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> payDebt(Map<String,dynamic> row) async {
+    final value=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Marcar dívida como quitada?'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Quitar'))]));
+    if(mounted&&value==true)await updateProgress(row,{'paid_cents':row['cents']});
+  }
   String money(int cents) => 'R\$ '+(cents/100).toStringAsFixed(2).replaceAll('.', ',');
   int total(String kind) => rows.where((r)=>r['kind']==kind).fold<int>(0,(sum,r)=>sum+(r['cents'] as num).toInt());
   void edit(Map<String,dynamic> row){
-    setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance){amount.text=(row['cents']/100).toStringAsFixed(2);expense=row['kind']=='expense';}});
+    setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance||debt){category.text=(row['category']??'Outros').toString();amount.text=(row['cents']/100).toStringAsFixed(2);expense=row['kind']=='expense';}});
   }
-  void resetForm(){editingId=null;name.clear();amount.clear();}
+  void resetForm(){editingId=null;name.clear();amount.clear();category.text='Outros';}
   Future<void> updateProgress(Map<String,dynamic> row, Map<String,dynamic> values) async {
     if(busy)return;
     setState(()=>busy=true);
@@ -90,9 +104,9 @@ class _RecordsPageState extends State<RecordsPage>{
   SupabaseClient get db=>Supabase.instance.client;
   bool get finance=>widget.table=='ledger_entries';
   @override void initState(){super.initState();load();}
-  @override void dispose(){name.dispose();amount.dispose();super.dispose();}
+  @override void dispose(){name.dispose();amount.dispose();category.dispose();super.dispose();}
   Future<void> load() async{
-    try{final data=await db.from(widget.table).select().eq('user_id',db.auth.currentUser!.id).order('created_at',ascending:false);if(mounted)setState((){rows=data;error='';});}
+    try{final data=await db.from(widget.table).select().eq('user_id',db.auth.currentUser!.id).order('created_at',ascending:false);final history=habit?await db.from('habit_logs').select().eq('user_id',db.auth.currentUser!.id):<Map<String,dynamic>>[];if(mounted)setState((){rows=data;logs=history;error='';});}
     catch(_){if(mounted)setState(()=>error='Falha ao consultar dados.');}
   }
   Future<void> add() async{
@@ -100,12 +114,12 @@ class _RecordsPageState extends State<RecordsPage>{
     setState(()=>busy=true);
     try{
       final data=<String,dynamic>{'user_id':db.auth.currentUser!.id,finance?'description':'title':name.text.trim()};
-      if(finance){
+      if(finance||debt){
         final match=RegExp(r'^([0-9]+)(?:[,.]([0-9]{1,2}))?$').firstMatch(amount.text.trim());
         if(match==null)throw FormatException();
         final cents=int.parse(match.group(1)!)*100+int.parse((match.group(2)??'').padRight(2,'0'));
         if(cents<=0)throw FormatException();
-        data.addAll({'cents':cents,'kind':expense?'expense':'income'});
+        data['cents']=cents;if(finance){data['kind']=expense?'expense':'income';data['category']=category.text.trim();}
       }
       if(widget.table=='goals'&&editingId==null){final now=DateTime.now();data['start_date']=now.toIso8601String().split('T').first;data['end_date']=now.add(const Duration(days:83)).toIso8601String().split('T').first;}
       if(editingId==null){await db.from(widget.table).insert(data);}else{await db.from(widget.table).update(data).eq('id',editingId!).eq('user_id',db.auth.currentUser!.id);}
@@ -116,8 +130,11 @@ class _RecordsPageState extends State<RecordsPage>{
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.title)),body:ListView(padding:const EdgeInsets.all(16),children:[
     if(finance)...[Text('Receitas: '+money(total('income'))),Text('Despesas: '+money(total('expense'))),Text('Saldo: '+money(total('income')-total('expense')),style:Theme.of(context).textTheme.headlineSmall)],
     TextField(controller:name,decoration:const InputDecoration(labelText:'Descrição')),
+    if(debt)Text('Saldo devedor: '+money(rows.fold<int>(0,(sum,r)=>sum+(r['cents'] as num).toInt()-(r['paid_cents'] as num).toInt()))),
+    if(debt)TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor da dívida')),
+    if(finance)TextField(controller:category,decoration:const InputDecoration(labelText:'Categoria')),
     if(finance)...[TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor em R\$')),SwitchListTile(title:Text(expense?'Despesa':'Receita'),value:expense,onChanged:(v)=>setState(()=>expense=v))],
     FilledButton(onPressed:busy?null:add,child:Text(editingId==null?'Salvar':'Atualizar')),if(editingId!=null)TextButton(onPressed:busy?null:()=>setState(resetForm),child:const Text('Cancelar edição')),Text(error),
-    for(final row in rows) ListTile(leading:widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:finance?Text(''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
+    for(final row in rows) ListTile(leading:habit?Checkbox(value:doneToday(row),onChanged:busy?null:(_)=>toggleHabit(row)):widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:habit?Text('Dias registrados: '+logs.where((l)=>l['habit_id']==row['id']).length.toString()):debt?Text('Restante: '+money((row['cents'] as num).toInt()-(row['paid_cents'] as num).toInt())):finance?Text((row['category']??'Outros').toString()+' • '+''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(debt)IconButton(tooltip:'Quitar dívida',onPressed:busy||row['paid_cents']==row['cents']?null:()=>payDebt(row),icon:const Icon(Icons.check_circle_outline)),if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
   ]));
 }
