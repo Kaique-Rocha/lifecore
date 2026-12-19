@@ -67,13 +67,23 @@ class _RecordsPageState extends State<RecordsPage>{
     try{if(doneToday(row)){await db.from('habit_logs').delete().eq('habit_id',row['id']).eq('log_date',today).eq('user_id',db.auth.currentUser!.id);}else{await db.from('habit_logs').insert({'habit_id':row['id'],'log_date':today,'user_id':db.auth.currentUser!.id});}await load();}catch(_){if(mounted)setState(()=>error='Falha ao registrar hábito.');}finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> payDebt(Map<String,dynamic> row) async {
-    final value=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Marcar dívida como quitada?'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Quitar'))]));
-    if(mounted&&value==true)await updateProgress(row,{'paid_cents':row['cents']});
+    final remaining=(row['cents'] as num).toInt()-(row['paid_cents'] as num).toInt();
+    final controller=TextEditingController(text:(remaining/100).toStringAsFixed(2));
+    final value=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Registrar pagamento'),content:TextField(controller:controller,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor pago')),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text),child:const Text('Registrar'))]));
+    controller.dispose();
+    if(!mounted||value==null||busy)return;
+    final match=RegExp(r'^([0-9]+)(?:[,.]([0-9]{1,2}))?$').firstMatch(value.trim());
+    final cents=match==null?0:(int.tryParse(match.group(1)!)??0)*100+int.parse((match.group(2)??'').padRight(2,'0'));
+    if(cents<=0||cents>remaining){setState(()=>error='Informe um valor positivo até o saldo devedor.');return;}
+    setState(()=>busy=true);
+    try{await db.rpc('record_debt_payment',params:{'p_debt_id':row['id'],'p_cents':cents});await load();}
+    catch(_){if(mounted)setState(()=>error='Pagamento não confirmado. Atualize os dados antes de tentar novamente.');}
+    finally{if(mounted)setState(()=>busy=false);}
   }
   String money(int cents) => 'R\$ '+(cents/100).toStringAsFixed(2).replaceAll('.', ',');
   int total(String kind) => rows.where((r)=>r['kind']==kind).fold<int>(0,(sum,r)=>sum+(r['cents'] as num).toInt());
   void edit(Map<String,dynamic> row){
-    setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance||debt){category.text=(row['category']??'Outros').toString();amount.text=(row['cents']/100).toStringAsFixed(2);expense=row['kind']=='expense';}});
+    setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance||debt){category.text=(row['category']??'Outros').toString();amount.text=(row['cents']/100).toStringAsFixed(2);if(finance)expense=row['kind']=='expense';}});
   }
   void resetForm(){editingId=null;name.clear();amount.clear();category.text='Outros';}
   Future<void> updateProgress(Map<String,dynamic> row, Map<String,dynamic> values) async {
@@ -135,6 +145,6 @@ class _RecordsPageState extends State<RecordsPage>{
     if(finance)TextField(controller:category,decoration:const InputDecoration(labelText:'Categoria')),
     if(finance)...[TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor em R\$')),SwitchListTile(title:Text(expense?'Despesa':'Receita'),value:expense,onChanged:(v)=>setState(()=>expense=v))],
     FilledButton(onPressed:busy?null:add,child:Text(editingId==null?'Salvar':'Atualizar')),if(editingId!=null)TextButton(onPressed:busy?null:()=>setState(resetForm),child:const Text('Cancelar edição')),Text(error),
-    for(final row in rows) ListTile(leading:habit?Checkbox(value:doneToday(row),onChanged:busy?null:(_)=>toggleHabit(row)):widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:habit?Text('Dias registrados: '+logs.where((l)=>l['habit_id']==row['id']).length.toString()):debt?Text('Restante: '+money((row['cents'] as num).toInt()-(row['paid_cents'] as num).toInt())):finance?Text((row['category']??'Outros').toString()+' • '+''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(debt)IconButton(tooltip:'Quitar dívida',onPressed:busy||row['paid_cents']==row['cents']?null:()=>payDebt(row),icon:const Icon(Icons.check_circle_outline)),if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
+    for(final row in rows) ListTile(leading:habit?Checkbox(value:doneToday(row),onChanged:busy?null:(_)=>toggleHabit(row)):widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:habit?Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Dias registrados: '+logs.where((l)=>l['habit_id']==row['id']).length.toString()),Wrap(spacing:4,children:[for(int i=6;i>=0;i--) Icon(logs.any((l)=>l['habit_id']==row['id']&&l['log_date']==DateTime.now().subtract(Duration(days:i)).toIso8601String().split('T').first)?Icons.check_circle:Icons.radio_button_unchecked,size:16)])]):debt?Text('Restante: '+money((row['cents'] as num).toInt()-(row['paid_cents'] as num).toInt())):finance?Text((row['category']??'Outros').toString()+' • '+''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(debt)IconButton(tooltip:'Registrar pagamento',onPressed:busy||row['paid_cents']==row['cents']?null:()=>payDebt(row),icon:const Icon(Icons.check_circle_outline)),if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
   ]));
 }
