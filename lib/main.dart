@@ -62,6 +62,20 @@ class _RecordsPageState extends State<RecordsPage>{
     setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance){amount.text=(row['cents']/100).toStringAsFixed(2);expense=row['kind']=='expense';}});
   }
   void resetForm(){editingId=null;name.clear();amount.clear();}
+  Future<void> updateProgress(Map<String,dynamic> row, Map<String,dynamic> values) async {
+    if(busy)return;
+    setState(()=>busy=true);
+    try{
+      await db.from(widget.table).update(values).eq('id',row['id']).eq('user_id',db.auth.currentUser!.id).select('id').single();
+      await load();
+    }catch(_){if(mounted)setState(()=>error='Não foi possível atualizar o progresso.');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> chooseProgress(Map<String,dynamic> row) async {
+    double progress=(row['progress'] as num).toDouble();
+    final value=await showDialog<int>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,change)=>AlertDialog(title:const Text('Progresso da meta'),content:Column(mainAxisSize:MainAxisSize.min,children:[Text('${progress.round()}%'),Slider(value:progress,min:0,max:100,divisions:20,onChanged:(v)=>change(()=>progress=v))]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,progress.round()),child:const Text('Salvar'))])));
+    if(mounted&&value!=null)await updateProgress(row,{'progress':value});
+  }
   Future<void> remove(Map<String,dynamic> row) async {
     if(busy)return;
     final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Excluir registro?'),content:const Text('Esta ação não pode ser desfeita.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Excluir'))]));
@@ -104,6 +118,6 @@ class _RecordsPageState extends State<RecordsPage>{
     TextField(controller:name,decoration:const InputDecoration(labelText:'Descrição')),
     if(finance)...[TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor em R\$')),SwitchListTile(title:Text(expense?'Despesa':'Receita'),value:expense,onChanged:(v)=>setState(()=>expense=v))],
     FilledButton(onPressed:busy?null:add,child:Text(editingId==null?'Salvar':'Atualizar')),if(editingId!=null)TextButton(onPressed:busy?null:()=>setState(resetForm),child:const Text('Cancelar edição')),Text(error),
-    for(final row in rows) ListTile(title:Text((row[finance?'description':'title']??'').toString()),subtitle:finance?Text(''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
+    for(final row in rows) ListTile(leading:widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:finance?Text(''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
   ]));
 }
