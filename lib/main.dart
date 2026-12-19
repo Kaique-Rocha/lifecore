@@ -40,12 +40,56 @@ class _LoginPageState extends State<LoginPage> {
     TextButton(onPressed:busy?null:()=>submit(true),child:const Text('Criar conta')),Text(message)
   ]))));
 }
-class Dashboard extends StatelessWidget {
+class Dashboard extends StatefulWidget {
   const Dashboard({super.key});
-  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('LifeCore'),actions:[IconButton(onPressed:() async {await Supabase.instance.client.auth.signOut();},icon:const Icon(Icons.logout))]),body:ListView(children:[
+  @override State<Dashboard> createState()=>_DashboardState();
+}
+class _DashboardState extends State<Dashboard> {
+  late Future<Map<String,int>> summary;
+  @override void initState(){super.initState();summary=loadSummary();}
+  Future<Map<String,int>> loadSummary() async {
+    final db=Supabase.instance.client;
+    final uid=db.auth.currentUser!.id;
+    final today=DateTime.now().toIso8601String().split('T').first;
+    final results=await Future.wait([
+      db.from('ledger_entries').select('kind,cents').eq('user_id',uid),
+      db.from('debts').select('cents,paid_cents').eq('user_id',uid),
+      db.from('tasks').select('completed').eq('user_id',uid),
+      db.from('habits').select('id').eq('user_id',uid).eq('active',true),
+      db.from('habit_logs').select('habit_id').eq('user_id',uid).eq('log_date',today),
+      db.from('goals').select('progress').eq('user_id',uid),
+    ]);
+    int sum(List<Map<String,dynamic>> rows,String field)=>rows.fold<int>(0,(a,r)=>a+(r[field] as num).toInt());
+    final activeIds=results[3].map((r)=>r['id']).toSet();
+    return {
+      'balance':sum(results[0].where((r)=>r['kind']=='income').toList(),'cents')-sum(results[0].where((r)=>r['kind']=='expense').toList(),'cents'),
+      'debt':sum(results[1],'cents')-sum(results[1],'paid_cents'),
+      'tasks':results[2].where((r)=>r['completed']!=true).length,
+      'habits':activeIds.length,
+      'done':results[4].where((r)=>activeIds.contains(r['habit_id'])).length,
+      'goals':results[5].isEmpty?0:(sum(results[5],'progress')/results[5].length).round(),
+    };
+  }
+  String money(int cents)=>'R\$ '+(cents/100).toStringAsFixed(2).replaceAll('.',',');
+  Future<void> refresh() async {if(!mounted)return;setState(()=>summary=loadSummary());try{await summary;}catch(_){}}
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('LifeCore'),actions:[IconButton(tooltip:'Atualizar',onPressed:refresh,icon:const Icon(Icons.refresh)),IconButton(onPressed:() async {await Supabase.instance.client.auth.signOut();},icon:const Icon(Icons.logout))]),body:RefreshIndicator(onRefresh:refresh,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+    Text('Minha vida hoje',style:Theme.of(context).textTheme.headlineSmall),
+    FutureBuilder<Map<String,int>>(future:summary,builder:(context,snapshot){
+      if(snapshot.connectionState!=ConnectionState.done)return const LinearProgressIndicator();
+      if(snapshot.hasError||!snapshot.hasData)return TextButton(onPressed:refresh,child:const Text('Falha ao carregar resumo. Tentar novamente'));
+      final d=snapshot.data!;
+      return Column(children:[
+        ListTile(title:const Text('Saldo financeiro acumulado'),subtitle:Text(money(d['balance']!))),
+        ListTile(title:const Text('Dívidas restantes'),subtitle:Text(money(d['debt']!))),
+        ListTile(title:const Text('Tarefas pendentes'),subtitle:Text(d['tasks'].toString())),
+        ListTile(title:const Text('Hábitos de hoje'),subtitle:Text('${d['done']} / ${d['habits']}')),
+        ListTile(title:const Text('Progresso médio das metas'),subtitle:LinearProgressIndicator(value:d['goals']!/100),trailing:Text('${d['goals']}%')),
+      ]);
+    }),
+    const Divider(),
     for(final module in {'Finanças':'ledger_entries','Dívidas':'debts','Tarefas':'tasks','Hábitos':'habits','Metas':'goals'}.entries)
-      ListTile(title:Text(module.key),onTap:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>RecordsPage(title:module.key,table:module.value))))
-  ]));
+      ListTile(title:Text(module.key),trailing:const Icon(Icons.chevron_right),onTap:() async {await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>RecordsPage(title:module.key,table:module.value)));if(mounted)await refresh();})
+  ])));
 }
 class RecordsPage extends StatefulWidget {
   final String title,table;
