@@ -100,6 +100,11 @@ class _RecordsPageState extends State<RecordsPage>{
   final name=TextEditingController(), amount=TextEditingController();
   bool expense=true,busy=false;
   Object? editingId;
+  DateTime goalStart=DateTime.now();
+  String dateKey(DateTime date)=>date.toIso8601String().split('T').first;
+  Future<void> chooseStart() async {final date=await showDatePicker(context:context,initialDate:goalStart,firstDate:DateTime(2000),lastDate:DateTime(2100));if(mounted&&date!=null)setState(()=>goalStart=date);}
+  int goalWeek(Map<String,dynamic> row){final start=DateTime.parse(row['start_date'].toString());final now=DateTime.now();return (DateTime.utc(now.year,now.month,now.day).difference(DateTime.utc(start.year,start.month,start.day)).inDays~/7+1).clamp(1,12).toInt();}
+  Future<void> showHabitHistory(Map<String,dynamic> row) async {await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(row['title'].toString()),content:SizedBox(width:320,child:Wrap(spacing:6,runSpacing:6,children:[for(int i=27;i>=0;i--) Builder(builder:(_){final day=DateTime.now().subtract(Duration(days:i));final checked=logs.any((l)=>l['habit_id']==row['id']&&l['log_date']==dateKey(day));return Chip(avatar:Icon(checked?Icons.check_circle:Icons.radio_button_unchecked,size:16),label:Text('${day.day}/${day.month}'));})])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Fechar'))]));}
   final category=TextEditingController(text:'Outros');
   bool get debt=>widget.table=='debts';
   bool get habit=>widget.table=='habits';
@@ -127,9 +132,9 @@ class _RecordsPageState extends State<RecordsPage>{
   String money(int cents) => 'R\$ '+(cents/100).toStringAsFixed(2).replaceAll('.', ',');
   int total(String kind) => rows.where((r)=>r['kind']==kind).fold<int>(0,(sum,r)=>sum+(r['cents'] as num).toInt());
   void edit(Map<String,dynamic> row){
-    setState((){editingId=row['id'];name.text=(row[finance?'description':'title']??'').toString();if(finance||debt){category.text=(row['category']??'Outros').toString();amount.text=(row['cents']/100).toStringAsFixed(2);if(finance)expense=row['kind']=='expense';}});
+    setState((){editingId=row['id'];if(widget.table=='goals')goalStart=DateTime.parse(row['start_date'].toString());name.text=(row[finance?'description':'title']??'').toString();if(finance||debt){category.text=(row['category']??'Outros').toString();amount.text=(row['cents']/100).toStringAsFixed(2);if(finance)expense=row['kind']=='expense';}});
   }
-  void resetForm(){editingId=null;name.clear();amount.clear();category.text='Outros';}
+  void resetForm(){editingId=null;goalStart=DateTime.now();name.clear();amount.clear();category.text='Outros';}
   Future<void> updateProgress(Map<String,dynamic> row, Map<String,dynamic> values) async {
     if(busy)return;
     setState(()=>busy=true);
@@ -175,7 +180,7 @@ class _RecordsPageState extends State<RecordsPage>{
         if(cents<=0)throw FormatException();
         data['cents']=cents;if(finance){data['kind']=expense?'expense':'income';data['category']=category.text.trim();}
       }
-      if(widget.table=='goals'&&editingId==null){final now=DateTime.now();data['start_date']=now.toIso8601String().split('T').first;data['end_date']=now.add(const Duration(days:83)).toIso8601String().split('T').first;}
+      if(widget.table=='goals'){data['start_date']=dateKey(goalStart);data['end_date']=dateKey(DateTime(goalStart.year,goalStart.month,goalStart.day+83));}
       if(editingId==null){await db.from(widget.table).insert(data);}else{await db.from(widget.table).update(data).eq('id',editingId!).eq('user_id',db.auth.currentUser!.id);}
       if(mounted){resetForm();await load();}
     }catch(_){if(mounted)setState(()=>error='Não foi possível salvar. Verifique os campos.');}
@@ -184,11 +189,12 @@ class _RecordsPageState extends State<RecordsPage>{
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.title)),body:ListView(padding:const EdgeInsets.all(16),children:[
     if(finance)...[Text('Receitas: '+money(total('income'))),Text('Despesas: '+money(total('expense'))),Text('Saldo: '+money(total('income')-total('expense')),style:Theme.of(context).textTheme.headlineSmall)],
     TextField(controller:name,decoration:const InputDecoration(labelText:'Descrição')),
+    if(widget.table=='goals')ListTile(title:const Text('Início do ciclo de 12 semanas'),subtitle:Text(dateKey(goalStart)+' a '+dateKey(DateTime(goalStart.year,goalStart.month,goalStart.day+83))),onTap:busy?null:chooseStart,trailing:const Icon(Icons.calendar_month)),
     if(debt)Text('Saldo devedor: '+money(rows.fold<int>(0,(sum,r)=>sum+(r['cents'] as num).toInt()-(r['paid_cents'] as num).toInt()))),
     if(debt)TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor da dívida')),
     if(finance)TextField(controller:category,decoration:const InputDecoration(labelText:'Categoria')),
     if(finance)...[TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Valor em R\$')),SwitchListTile(title:Text(expense?'Despesa':'Receita'),value:expense,onChanged:(v)=>setState(()=>expense=v))],
     FilledButton(onPressed:busy?null:add,child:Text(editingId==null?'Salvar':'Atualizar')),if(editingId!=null)TextButton(onPressed:busy?null:()=>setState(resetForm),child:const Text('Cancelar edição')),Text(error),
-    for(final row in rows) ListTile(leading:habit?Checkbox(value:doneToday(row),onChanged:busy?null:(_)=>toggleHabit(row)):widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:habit?Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Dias registrados: '+logs.where((l)=>l['habit_id']==row['id']).length.toString()),Wrap(spacing:4,children:[for(int i=6;i>=0;i--) Icon(logs.any((l)=>l['habit_id']==row['id']&&l['log_date']==DateTime.now().subtract(Duration(days:i)).toIso8601String().split('T').first)?Icons.check_circle:Icons.radio_button_unchecked,size:16)])]):debt?Text('Restante: '+money((row['cents'] as num).toInt()-(row['paid_cents'] as num).toInt())):finance?Text((row['category']??'Outros').toString()+' • '+''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(debt)IconButton(tooltip:'Registrar pagamento',onPressed:busy||row['paid_cents']==row['cents']?null:()=>payDebt(row),icon:const Icon(Icons.check_circle_outline)),if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
+    for(final row in rows) ListTile(leading:habit?Checkbox(value:doneToday(row),onChanged:busy?null:(_)=>toggleHabit(row)):widget.table=='tasks'?Checkbox(value:row['completed']==true,onChanged:busy?null:(v)=>updateProgress(row,{'completed':v==true})):null,title:Text((row[finance?'description':'title']??'').toString()),subtitle:habit?Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Dias registrados: '+logs.where((l)=>l['habit_id']==row['id']).length.toString()),Wrap(spacing:4,children:[for(int i=6;i>=0;i--) Icon(logs.any((l)=>l['habit_id']==row['id']&&l['log_date']==DateTime.now().subtract(Duration(days:i)).toIso8601String().split('T').first)?Icons.check_circle:Icons.radio_button_unchecked,size:16)])]):debt?Text('Restante: '+money((row['cents'] as num).toInt()-(row['paid_cents'] as num).toInt())):finance?Text((row['category']??'Outros').toString()+' • '+''+row['kind'].toString()+' • '+(row['cents']/100).toStringAsFixed(2)):widget.table=='goals'?Text('Semana '+goalWeek(row).toString()+'/12 • Progresso: '+row['progress'].toString()+'%'):null,trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(habit)IconButton(tooltip:'Histórico de 28 dias',onPressed:()=>showHabitHistory(row),icon:const Icon(Icons.calendar_month)),if(debt)IconButton(tooltip:'Registrar pagamento',onPressed:busy||row['paid_cents']==row['cents']?null:()=>payDebt(row),icon:const Icon(Icons.check_circle_outline)),if(widget.table=='goals')IconButton(tooltip:'Progresso',onPressed:busy?null:()=>chooseProgress(row),icon:const Icon(Icons.track_changes)),IconButton(tooltip:'Editar',onPressed:busy?null:()=>edit(row),icon:const Icon(Icons.edit)),IconButton(tooltip:'Excluir',onPressed:busy?null:()=>remove(row),icon:const Icon(Icons.delete_outline))]))
   ]));
 }
